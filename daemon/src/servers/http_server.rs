@@ -6,7 +6,7 @@ use actix_web::middleware::Condition;
 use actix_web::web::Data;
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, get, post, web};
 use actix_ws::{AggregatedMessage, CloseCode, CloseReason, Session};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use enum_map::EnumMap;
 use futures_util::StreamExt;
 use include_dir::{Dir, include_dir};
@@ -30,8 +30,8 @@ use crate::PatchEvent;
 use crate::files::{FilePaths, find_file_in_path};
 use crate::hotkeys::{HotkeyHandle, label};
 use goxlr_ipc::{
-    DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, Scribble, WebsocketRequest,
-    WebsocketResponse,
+    DaemonCommand, DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, Scribble,
+    WebsocketRequest, WebsocketResponse,
 };
 use goxlr_scribbles::get_scribble_png;
 use goxlr_types::FaderName;
@@ -141,6 +141,7 @@ async fn websocket(
     req: HttpRequest,
     body: web::Payload,
 ) -> Result<HttpResponse, actix_web::Error> {
+    let local = is_local(&req);
     let (response, mut session, msg_stream) = actix_ws::handle(&req, body)?;
 
     let data = app_data.read().await;
@@ -177,7 +178,7 @@ async fn websocket(
                             match serde_json::from_slice::<WebsocketRequest>(msg.as_ref()) {
                                 Ok(request) => {
                                     let request_id = request.id;
-                                    let result = handle_packet(request.data, &mut usb_tx).await;
+                                    let result = handle_web_packet(request.data, local, &mut usb_tx).await;
                                     let response = match result {
                                         Ok(resp) => {
                                             match resp {
@@ -320,11 +321,12 @@ async fn send_response(res: WsResponse, session: &mut Session) -> Result<(), Opt
 async fn execute_command(
     request: web::Json<DaemonRequest>,
     app_data: Data<RwLock<AppData>>,
+    req: HttpRequest,
 ) -> HttpResponse {
     let mut data = app_data.write().await;
 
     // Errors propagate weirdly in the javascript world, so send all as OK, and handle there.
-    match handle_packet(request.0, &mut data.usb_tx).await {
+    match handle_web_packet(request.0, is_local(&req), &mut data.usb_tx).await {
         Ok(result) => HttpResponse::Ok().json(result),
         Err(error) => HttpResponse::Ok().json(DaemonResponse::Error(error.to_string())),
     }
@@ -540,15 +542,14 @@ async fn hotkeys_page() -> HttpResponse {
         .body(HOTKEYS_PAGE)
 }
 
+const HOTKEYS_LOCAL_ONLY: &str =
+    "Skróty można zmieniać tylko na komputerze, do którego podłączony jest GoXLR";
+
 /// Waits for the user to press a hotkey, and returns it. This doesn't assign it to anything.
 #[post("/api/hotkeys/capture")]
 async fn capture_hotkey(req: HttpRequest, hotkeys: Data<HotkeyHandle>) -> HttpResponse {
-    let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok());
-    let peer = req.peer_addr().map(|addr| addr.ip());
-    if !is_local_request(peer, header("host"), header("origin")) {
-        return HttpResponse::Forbidden().json(serde_json::json!({
-            "error": "Skrót można ustawić tylko na komputerze, do którego podłączony jest GoXLR"
-        }));
+    if !is_local(&req) {
+        return HttpResponse::Forbidden().json(serde_json::json!({ "error": HOTKEYS_LOCAL_ONLY }));
     }
 
     // As with commands, errors are sent as OK and handled by the page.
@@ -561,8 +562,31 @@ async fn capture_hotkey(req: HttpRequest, hotkeys: Data<HotkeyHandle>) -> HttpRe
     })
 }
 
-/// Capturing reveals a key press, so it's restricted to our own page on this computer. The Host
-/// and Origin checks prevent other websites open in the user's browser from calling it.
+/// Handles a request from the web, refusing hotkey changes unless they're from our own page.
+async fn handle_web_packet(
+    request: DaemonRequest,
+    local: bool,
+    usb_tx: &mut DeviceSender,
+) -> Result<DaemonResponse> {
+    if !local && changes_hotkeys(&request) {
+        bail!(HOTKEYS_LOCAL_ONLY);
+    }
+    handle_packet(request, usb_tx).await
+}
+
+fn changes_hotkeys(request: &DaemonRequest) -> bool {
+    matches!(request, DaemonRequest::Daemon(DaemonCommand::SetHotkey(..)))
+}
+
+fn is_local(req: &HttpRequest) -> bool {
+    let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok());
+    let peer = req.peer_addr().map(|addr| addr.ip());
+    is_local_request(peer, header("host"), header("origin"))
+}
+
+/// Capturing reveals a key press, and binding arbitrary keys then watching the mute state would
+/// reveal when they're pressed, so both are restricted to our own page on this computer. The Host
+/// and Origin checks prevent other websites open in the user's browser from getting access.
 fn is_local_request(peer: Option<IpAddr>, host: Option<&str>, origin: Option<&str>) -> bool {
     let Some(host) = host else {
         return false;
@@ -606,6 +630,21 @@ async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goxlr_ipc::HotkeyAction;
+
+    #[tokio::test]
+    async fn remote_requests_cannot_change_hotkeys() {
+        let (mut usb_tx, mut usb_rx) = tokio::sync::mpsc::channel(1);
+        let request = DaemonRequest::Daemon(DaemonCommand::SetHotkey(HotkeyAction::Cough, None));
+
+        let result = handle_web_packet(request, false, &mut usb_tx).await;
+        assert_eq!(result.unwrap_err().to_string(), HOTKEYS_LOCAL_ONLY);
+        assert!(usb_rx.try_recv().is_err());
+
+        // Everything else is unaffected
+        let result = handle_web_packet(DaemonRequest::Ping, false, &mut usb_tx).await;
+        assert!(matches!(result, Ok(DaemonResponse::Ok)));
+    }
 
     #[test]
     fn capture_is_restricted_to_our_own_page() {

@@ -61,7 +61,7 @@ Skutki:
 - Na macOS i Linuksie strona informuje, że skróty nie są obsługiwane.
 
 ### Prywatność
-Daemon nie loguje i nie zapisuje naciśnięć. Przechwytywanie działa tylko dla żądań z tego samego komputera, także przy włączonym dostępie z sieci.
+Daemon nie loguje i nie zapisuje naciśnięć. Przechwytywanie i zmiana skrótów działają tylko dla żądań z tego samego komputera i z własnej strony daemona, także przy włączonym dostępie z sieci. Inaczej obca strona mogłaby przypisywać litery i podglądać pisanie po stanie wyciszenia.
 
 ## Ograniczenia
 
