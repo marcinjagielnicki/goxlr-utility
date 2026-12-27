@@ -8,6 +8,7 @@ jobs:
   build_windows:
     name: "Create Windows Build"
     strategy:
+      fail-fast: false
       matrix:
         include:
           - targets: x86_64-pc-windows-msvc
@@ -70,7 +71,7 @@ jobs:
 
       # Prepare NSIS
       - name: Install NSIS
-        uses: repolevedavaj/install-nsis@v1.0.3
+        uses: repolevedavaj/install-nsis@v1.3.0
         with:
           nsis-version: '3.11'
 
