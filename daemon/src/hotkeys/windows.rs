@@ -2,16 +2,19 @@
 // between the hardware and other applications, so it can't add input latency to games.
 
 use super::HotkeyHandle;
-use super::engine::Modifiers;
+use super::engine::{
+    Modifiers, RecentModifiers, VK_LBUTTON, VK_RBUTTON, numpad_alternative, numpad_key,
+};
 use anyhow::{Result, bail};
 use log::{debug, error};
+use std::collections::HashSet;
 use std::mem::{self, MaybeUninit};
 use std::thread;
+use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MAPVK_VSC_TO_VK_EX, MapVirtualKeyW, VK_CONTROL, VK_LCONTROL, VK_LMENU,
-    VK_LWIN, VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RWIN, VK_SHIFT, VK_XBUTTON1,
-    VK_XBUTTON2,
+    VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RMENU, VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RAWKEYBOARD, RAWMOUSE,
@@ -22,8 +25,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WM_TIMER,
 };
 use windows::core::w;
-
-use super::engine::{VK_LBUTTON, VK_RBUTTON};
 
 const HELD_CHECK_TIMER: usize = 1;
 const HELD_CHECK_MS: u32 = 100;
@@ -58,8 +59,22 @@ pub fn spawn(handle: HotkeyHandle) {
     }
 }
 
+struct Listener<'a> {
+    handle: &'a HotkeyHandle,
+    window: HWND,
+    recent: RecentModifiers,
+
+    // Keys holding an action, which Windows has agreed are down
+    confirmed: HashSet<u16>,
+}
+
 fn listen(handle: &HotkeyHandle) -> Result<()> {
-    let window = create_window()?;
+    let mut listener = Listener {
+        handle,
+        window: create_window()?,
+        recent: RecentModifiers::default(),
+        confirmed: HashSet::new(),
+    };
     debug!("Listening for Hotkeys");
 
     let mut message = MSG::default();
@@ -73,10 +88,10 @@ fn listen(handle: &HotkeyHandle) -> Result<()> {
         match message.message {
             WM_INPUT => {
                 if let Some(input) = read_input(HRAWINPUT(message.lParam.0 as *mut _)) {
-                    handle_input(handle, window, &input);
+                    listener.handle_input(&input);
                 }
             }
-            WM_TIMER if message.wParam.0 == HELD_CHECK_TIMER => check_held(handle, window),
+            WM_TIMER if message.wParam.0 == HELD_CHECK_TIMER => listener.check_held(),
             _ => {}
         }
 
@@ -133,16 +148,54 @@ fn read_input(handle: HRAWINPUT) -> Option<RAWINPUT> {
     (read != 0 && read != u32::MAX).then(|| unsafe { input.assume_init() })
 }
 
-fn handle_input(handle: &HotkeyHandle, window: HWND, input: &RAWINPUT) {
-    // dwType tells us which member of the union is present
-    if input.header.dwType == RIM_TYPEKEYBOARD.0 {
-        let keyboard = unsafe { &input.data.keyboard };
-        if let Some(key) = keyboard_key(keyboard) {
-            on_key(handle, window, key, keyboard.Flags & KEY_BREAK == 0);
+impl Listener<'_> {
+    fn handle_input(&mut self, input: &RAWINPUT) {
+        // dwType tells us which member of the union is present
+        if input.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let keyboard = unsafe { &input.data.keyboard };
+            if let Some(key) = keyboard_key(keyboard) {
+                self.on_key(key, keyboard.Flags & KEY_BREAK == 0);
+            }
+        } else if input.header.dwType == RIM_TYPEMOUSE.0 {
+            for (key, pressed) in mouse_buttons(unsafe { &input.data.mouse }) {
+                self.on_key(key, pressed);
+            }
         }
-    } else if input.header.dwType == RIM_TYPEMOUSE.0 {
-        for (key, pressed) in mouse_buttons(unsafe { &input.data.mouse }) {
-            on_key(handle, window, key, pressed);
+    }
+
+    fn on_key(&mut self, key: u16, pressed: bool) {
+        let now = Instant::now();
+        self.recent.on_key(key, pressed, now);
+        let modifiers = self.recent.current(now, is_down);
+
+        let changed = self
+            .handle
+            .update(|engine| engine.on_key(key, pressed, modifiers));
+        if changed && pressed {
+            self.confirmed.remove(&key);
+            unsafe { SetTimer(Some(self.window), HELD_CHECK_TIMER, HELD_CHECK_MS, None) };
+        }
+    }
+
+    /// We aren't told about a key being released if (for example) a UAC prompt or a window running
+    /// as administrator has taken focus, so while something is held make sure that it still is.
+    fn check_held(&mut self) {
+        let held: Vec<u16> = self.handle.engine().held_keys().collect();
+        if held.is_empty() {
+            self.confirmed.clear();
+            let _ = unsafe { KillTimer(Some(self.window), HELD_CHECK_TIMER) };
+            return;
+        }
+
+        for key in held {
+            if is_down(key) || numpad_alternative(key).is_some_and(is_down) {
+                self.confirmed.insert(key);
+            } else if self.confirmed.remove(&key) {
+                self.handle
+                    .update(|engine| engine.on_key(key, false, Modifiers::default()));
+            }
+            // Otherwise it was never down according to Windows, as software which remaps keys can
+            // hide them. All we can do is trust that we'll be told about the release.
         }
     }
 }
@@ -152,6 +205,9 @@ fn keyboard_key(keyboard: &RAWKEYBOARD) -> Option<u16> {
     let key = keyboard.VKey;
     if key == 0 || key >= FAKE_KEY {
         return None;
+    }
+    if let Some(key) = numpad_key(keyboard.MakeCode, extended) {
+        return Some(key);
     }
 
     // Raw Input doesn't say which side a modifier is on, but we can work it out.
@@ -180,34 +236,6 @@ fn mouse_buttons(mouse: &RAWMOUSE) -> impl Iterator<Item = (u16, bool)> {
         let released = (flags & up != 0).then_some((key, false));
         pressed.into_iter().chain(released)
     })
-}
-
-fn on_key(handle: &HotkeyHandle, window: HWND, key: u16, pressed: bool) {
-    let modifiers = Modifiers {
-        ctrl: is_down(VK_CONTROL.0),
-        alt: is_down(VK_MENU.0),
-        shift: is_down(VK_SHIFT.0),
-        win: is_down(VK_LWIN.0) || is_down(VK_RWIN.0),
-    };
-
-    let changed = handle.update(|engine| engine.on_key(key, pressed, modifiers));
-    if changed && pressed {
-        unsafe { SetTimer(Some(window), HELD_CHECK_TIMER, HELD_CHECK_MS, None) };
-    }
-}
-
-/// We aren't told about a key being released if (for example) a UAC prompt or a window running as
-/// administrator has taken focus, so while something is held make sure that it really still is.
-fn check_held(handle: &HotkeyHandle, window: HWND) {
-    let held: Vec<u16> = handle.engine().held_keys().collect();
-    if held.is_empty() {
-        let _ = unsafe { KillTimer(Some(window), HELD_CHECK_TIMER) };
-        return;
-    }
-
-    for key in held.into_iter().filter(|key| !is_down(*key)) {
-        handle.update(|engine| engine.on_key(key, false, Modifiers::default()));
-    }
 }
 
 fn is_down(key: u16) -> bool {

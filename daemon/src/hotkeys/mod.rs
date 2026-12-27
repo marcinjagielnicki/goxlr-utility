@@ -72,8 +72,8 @@ impl HotkeyHandle {
             change
         });
 
-        // Hotkeys are paused during capture, so make sure it ends even if this future is dropped
-        // (which happens if the browser disconnects).
+        // Hotkeys are paused during capture, so always end it when we're done. This won't notice the
+        // browser disconnecting, so the page calls abort_capture when it's closed.
         let _guard = CaptureGuard { handle: self, id };
         match timeout(CAPTURE_TIMEOUT, rx).await {
             Ok(result) => {
@@ -81,6 +81,11 @@ impl HotkeyHandle {
             }
             Err(_) => Ok(None),
         }
+    }
+
+    /// Ends any capture in progress, as if the user cancelled it.
+    pub fn abort_capture(&self) {
+        self.engine().abort_capture();
     }
 
     fn update(

@@ -96,6 +96,7 @@ pub async fn spawn_http_server(
             .service(upload_firmware)
             .service(hotkeys_page)
             .service(capture_hotkey)
+            .service(cancel_hotkey_capture)
             .default_service(web::to(default))
     })
     .bind((settings.bind_address.clone(), settings.port));
@@ -560,6 +561,16 @@ async fn capture_hotkey(req: HttpRequest, hotkeys: Data<HotkeyHandle>) -> HttpRe
         }),
         Err(error) => serde_json::json!({ "error": error.to_string() }),
     })
+}
+
+/// Called when the page closes, otherwise hotkeys stay paused until the capture times out.
+#[post("/api/hotkeys/cancel")]
+async fn cancel_hotkey_capture(req: HttpRequest, hotkeys: Data<HotkeyHandle>) -> HttpResponse {
+    if !is_local(&req) {
+        return HttpResponse::Forbidden().finish();
+    }
+    hotkeys.abort_capture();
+    HttpResponse::NoContent().finish()
 }
 
 /// Handles a request from the web, refusing hotkey changes unless they're from our own page.

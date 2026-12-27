@@ -7,12 +7,36 @@ use anyhow::{Result, bail};
 use enumset::EnumSet;
 use goxlr_ipc::{Hotkey, HotkeyAction};
 use goxlr_usb::buttonstate::Buttons;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 pub const VK_LBUTTON: u16 = 0x01;
 pub const VK_RBUTTON: u16 = 0x02;
 const VK_ESCAPE: u16 = 0x1B;
+const VK_LWIN: u16 = 0x5B;
+const VK_RWIN: u16 = 0x5C;
+const VK_LSHIFT: u16 = 0xA0;
+const VK_RSHIFT: u16 = 0xA1;
+const VK_LCONTROL: u16 = 0xA2;
+const VK_RCONTROL: u16 = 0xA3;
+const VK_LMENU: u16 = 0xA4;
+const VK_RMENU: u16 = 0xA5;
+
+// (Scan Code, Key, Key without Num Lock)
+const NUMPAD: [(u16, u16, u16); 11] = [
+    (0x47, 0x67, 0x24),
+    (0x48, 0x68, 0x26),
+    (0x49, 0x69, 0x21),
+    (0x4B, 0x64, 0x25),
+    (0x4C, 0x65, 0x0C),
+    (0x4D, 0x66, 0x27),
+    (0x4F, 0x61, 0x23),
+    (0x50, 0x62, 0x28),
+    (0x51, 0x63, 0x22),
+    (0x52, 0x60, 0x2D),
+    (0x53, 0x6E, 0x2E),
+];
 
 pub type Bindings = BTreeMap<HotkeyAction, Hotkey>;
 
@@ -25,6 +49,67 @@ pub struct Modifiers {
     pub alt: bool,
     pub shift: bool,
     pub win: bool,
+}
+
+/// Macros can press and release a whole combination before we've handled the first event, so the
+/// live state of a modifier isn't enough. This remembers modifiers which were pressed moments ago,
+/// and expires them so that a release we never saw can't leave one stuck.
+#[derive(Default)]
+pub struct RecentModifiers {
+    pressed: HashMap<u16, Instant>,
+}
+
+impl RecentModifiers {
+    const EXPIRY: Duration = Duration::from_millis(100);
+
+    pub fn on_key(&mut self, key: u16, pressed: bool, now: Instant) {
+        if !pressed {
+            self.pressed.remove(&key);
+        } else if is_modifier(key) {
+            self.pressed.insert(key, now);
+        }
+    }
+
+    /// Combines recent presses with the live state of each key
+    pub fn current(&self, now: Instant, is_down: impl Fn(u16) -> bool) -> Modifiers {
+        let held = |key| {
+            is_down(key)
+                || self
+                    .pressed
+                    .get(&key)
+                    .is_some_and(|time| now.duration_since(*time) < Self::EXPIRY)
+        };
+
+        // Windows reports AltGr as Left Ctrl + Right Alt, which shouldn't count as Ctrl
+        let right_alt = held(VK_RMENU);
+        Modifiers {
+            ctrl: held(VK_RCONTROL) || (held(VK_LCONTROL) && !right_alt),
+            alt: held(VK_LMENU) || right_alt,
+            shift: held(VK_LSHIFT) || held(VK_RSHIFT),
+            win: held(VK_LWIN) || held(VK_RWIN),
+        }
+    }
+}
+
+/// The number pad reports different keys depending on Shift and Num Lock, so use the scan code to
+/// get the same one every time.
+pub fn numpad_key(scan_code: u16, extended: bool) -> Option<u16> {
+    // With the extended flag, these are the dedicated arrow / navigation keys
+    if extended {
+        return None;
+    }
+    NUMPAD
+        .iter()
+        .find(|(code, _, _)| *code == scan_code)
+        .map(|(_, key, _)| *key)
+}
+
+/// The key that's reported in place of a number pad key when Num Lock isn't in effect
+pub fn numpad_alternative(key: u16) -> Option<u16> {
+    NUMPAD
+        .iter()
+        .find(|(_, numpad, _)| *numpad == key)
+        .map(|(_, _, alternative)| *alternative)
 }
 
 struct Capture {
@@ -118,6 +203,11 @@ impl HotkeyEngine {
     /// Does nothing if the capture has completed, or been replaced by a newer one.
     pub fn cancel_capture(&mut self, id: u64) {
         self.capture.take_if(|capture| capture.id == id);
+    }
+
+    /// Ends any capture, reporting it as cancelled by the user.
+    pub fn abort_capture(&mut self) {
+        self.finish_capture(None);
     }
 
     fn capture_key(&mut self, key: u16, pressed: bool, mods: Modifiers) {
@@ -411,6 +501,50 @@ mod tests {
         assert_eq!(engine.on_key(F1, true, NONE), None);
         engine.cancel_capture(second);
         assert_eq!(engine.on_key(F1, true, NONE), cough());
+    }
+
+    #[test]
+    fn aborted_capture_resumes_hotkeys() {
+        let mut engine = engine(&[(HotkeyAction::Cough, key(F1))]);
+        let (tx, mut rx) = oneshot::channel();
+        engine.start_capture(tx);
+        engine.abort_capture();
+        assert_eq!(rx.try_recv(), Ok(None));
+        assert_eq!(engine.on_key(F1, true, NONE), cough());
+    }
+
+    #[test]
+    fn modifiers_combine_live_and_recent_state() {
+        let start = Instant::now();
+        let mut recent = RecentModifiers::default();
+        let up = |_| false;
+
+        // Already released by the time we look, but the release hasn't been handled yet
+        recent.on_key(LEFT_CTRL, true, start);
+        assert_eq!(recent.current(start, up), CTRL);
+
+        // We never saw a release
+        assert_eq!(recent.current(start + Duration::from_secs(1), up), NONE);
+
+        recent.on_key(LEFT_CTRL, false, start);
+        assert_eq!(recent.current(start, up), NONE);
+        assert_eq!(recent.current(start, |key| key == VK_RSHIFT), SHIFT);
+    }
+
+    #[test]
+    fn alt_gr_is_not_ctrl() {
+        let recent = RecentModifiers::default();
+        let mods = recent.current(Instant::now(), |key| matches!(key, LEFT_CTRL | VK_RMENU));
+        assert!(mods.alt && !mods.ctrl);
+    }
+
+    #[test]
+    fn numpad_keys_are_stable() {
+        assert_eq!(numpad_key(0x4B, false), Some(0x64));
+        assert_eq!(numpad_key(0x4B, true), None);
+        assert_eq!(numpad_key(0x1E, false), None);
+        assert_eq!(numpad_alternative(0x64), Some(0x25));
+        assert_eq!(numpad_alternative(F1), None);
     }
 
     #[test]

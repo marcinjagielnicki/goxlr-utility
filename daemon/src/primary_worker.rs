@@ -19,6 +19,7 @@ use goxlr_ipc::{
     Paths, SampleFile, UpdateState, UsbProductInformation,
 };
 use goxlr_types::{DeviceType, FirmwareDetails, VersionNumber};
+use goxlr_usb::buttonstate::Buttons;
 use goxlr_usb::device::base::GoXLRDevice;
 use goxlr_usb::device::{find_devices, from_device, get_version};
 use goxlr_usb::{PID_GOXLR_FULL, PID_GOXLR_MINI};
@@ -141,6 +142,7 @@ pub async fn spawn_usb_handler(
     .await;
 
     let mut shutdown_triggered = false;
+    let mut hotkey_buttons = EnumSet::empty();
     let _ = ready_tx.send(());
 
     loop {
@@ -288,6 +290,11 @@ pub async fn spawn_usb_handler(
                         warn!("Error Received from {} while updating state: {}", device.serial(), error);
                     }
                 }
+
+                // Catch up any devices which have just connected, or finished a firmware update
+                if apply_hotkeys(&mut devices, &devices_firmware, hotkey_buttons).await {
+                    change_found = true;
+                }
                 update_sleep.as_mut().reset(tokio::time::Instant::now() + update_duration);
             },
             () = &mut app_sleep => {
@@ -327,15 +334,8 @@ pub async fn spawn_usb_handler(
                 }
             }
             Some(buttons) = hotkey_rx.recv() => {
-                for (serial, device) in devices.iter_mut() {
-                    // Don't send anything to a device that's in the middle of a firmware update
-                    if devices_firmware.contains_key(serial) {
-                        continue;
-                    }
-                    if device.set_hotkey_buttons(buttons).await {
-                        change_found = true;
-                    }
-                }
+                hotkey_buttons = buttons;
+                change_found = apply_hotkeys(&mut devices, &devices_firmware, buttons).await;
             }
             Some(event) = device_state_rx.recv() => {
                 match event {
@@ -347,6 +347,7 @@ pub async fn spawn_usb_handler(
                         shutdown_triggered = true;
 
                         // Flip through all the devices, send a shutdown signal..
+                        hotkey_buttons = EnumSet::empty();
                         for device in devices.values_mut() {
                             // Don't leave a channel muted because a hotkey was held
                             device.set_hotkey_buttons(EnumSet::empty()).await;
@@ -358,6 +359,7 @@ pub async fn spawn_usb_handler(
                     },
                     DeviceStateChange::Sleep(sender) => {
                         debug!("Received Sleep Notification");
+                        hotkey_buttons = EnumSet::empty();
                         for device in devices.values_mut() {
                             device.set_hotkey_buttons(EnumSet::empty()).await;
                             device.sleep().await;
@@ -743,6 +745,28 @@ async fn get_daemon_status(
     }
 
     status
+}
+
+/// Sets the buttons held by hotkeys, does nothing for devices where they're already set.
+async fn apply_hotkeys(
+    devices: &mut HashMap<String, Device<'_>>,
+    firmware: &HashMap<String, FirmwareUpdateState>,
+    buttons: EnumSet<Buttons>,
+) -> bool {
+    let mut changed = false;
+    for (serial, device) in devices.iter_mut() {
+        // Don't send anything to a device that's in the middle of a firmware update
+        let updating = firmware.get(serial).is_some_and(|firmware| {
+            !matches!(
+                firmware.status.state,
+                UpdateState::Failed | UpdateState::Complete | UpdateState::Pause(_)
+            )
+        });
+        if !updating && device.set_hotkey_buttons(buttons).await {
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[allow(const_item_mutation)]

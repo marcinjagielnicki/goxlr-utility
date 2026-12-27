@@ -855,7 +855,8 @@ impl<'a> Device<'a> {
             self.profile.get_mute_chat_button_state();
 
         if muted_to_x || muted_to_all {
-            self.handle_cough_mute(true, false, false, false).await?;
+            // A release unmutes in both Hold and Toggle mode
+            self.handle_cough_mute(false, true, false, false).await?;
         }
 
         Ok(())

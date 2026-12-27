@@ -74,6 +74,9 @@ function buildRow([action, name]) {
   change.setAttribute("aria-label", `Zmień skrót: ${name}`);
   remove.setAttribute("aria-label", `Usuń skrót: ${name}`);
   change.onclick = () => capture(action);
+  // Act on Enter being released rather than pressed, or its repeats could be captured
+  change.onkeydown = (event) => { if (event.key === "Enter") event.preventDefault(); };
+  change.onkeyup = (event) => { if (event.key === "Enter") change.click(); };
   remove.onclick = () => run(() => setHotkey(action, null));
 
   const row = element("div", { className: "row" },
@@ -188,6 +191,11 @@ for (const type of ["keydown", "keyup", "mousedown", "mouseup", "click", "auxcli
     }
   }, { capture: true });
 }
+
+// Hotkeys are paused while capturing, so don't leave them that way
+window.addEventListener("pagehide", () => {
+  if (capturing !== null) navigator.sendBeacon("/api/hotkeys/cancel");
+});
 
 async function poll() {
   if (capturing === null) {
