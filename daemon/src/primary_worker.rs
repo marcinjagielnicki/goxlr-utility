@@ -5,12 +5,14 @@ use crate::firmware::firmware_update::{
     FirmwareMessages, FirmwareRequest, FirmwareUpdateDevice, FirmwareUpdateSettings,
     do_firmware_update, start_firmware_update,
 };
+use crate::hotkeys::{self, HotkeyHandle, HotkeyReceiver};
 use crate::platform::{get_ui_app_path, has_autostart, set_autostart};
 use crate::{
     FIRMWARE_PATHS, FileManager, PatchEvent, SYSTEM_LOCALE, SettingsHandle, Shutdown, VERSION,
 };
 use anyhow::{Result, anyhow};
 use enum_map::EnumMap;
+use enumset::EnumSet;
 use goxlr_ipc::{
     Activation, ColourWay, DaemonCommand, DaemonConfig, DaemonStatus, DriverDetails, Files,
     FirmwareSource, FirmwareStatus, GoXLRCommand, HardwareStatus, HttpSettings, Locale, PathTypes,
@@ -78,6 +80,8 @@ pub async fn spawn_usb_handler(
     settings: SettingsHandle,
     http_settings: HttpSettings,
     mut file_manager: FileManager,
+    hotkeys: HotkeyHandle,
+    mut hotkey_rx: HotkeyReceiver,
 ) {
     let mut firmware_version = None;
 
@@ -322,6 +326,17 @@ pub async fn spawn_usb_handler(
                     warn!("Cannot find registered device with serial: {}", serial);
                 }
             }
+            Some(buttons) = hotkey_rx.recv() => {
+                for (serial, device) in devices.iter_mut() {
+                    // Don't send anything to a device that's in the middle of a firmware update
+                    if devices_firmware.contains_key(serial) {
+                        continue;
+                    }
+                    if device.set_hotkey_buttons(buttons).await {
+                        change_found = true;
+                    }
+                }
+            }
             Some(event) = device_state_rx.recv() => {
                 match event {
                     DeviceStateChange::Shutdown(avoid_write) => {
@@ -333,6 +348,8 @@ pub async fn spawn_usb_handler(
 
                         // Flip through all the devices, send a shutdown signal..
                         for device in devices.values_mut() {
+                            // Don't leave a channel muted because a hotkey was held
+                            device.set_hotkey_buttons(EnumSet::empty()).await;
                             device.shutdown(avoid_write).await;
                         }
 
@@ -342,6 +359,7 @@ pub async fn spawn_usb_handler(
                     DeviceStateChange::Sleep(sender) => {
                         debug!("Received Sleep Notification");
                         for device in devices.values_mut() {
+                            device.set_hotkey_buttons(EnumSet::empty()).await;
                             device.sleep().await;
                         }
                         let _ = sender.send(());
@@ -482,6 +500,18 @@ pub async fn spawn_usb_handler(
                                 }
                                 change_found = true;
                                 let _ = sender.send(Ok(()));
+                            }
+                            DaemonCommand::SetHotkey(action, hotkey) => {
+                                let result = settings.set_hotkey(action, hotkey).await;
+                                let _ = sender.send(match result {
+                                    Ok(bindings) => {
+                                        settings.save().await;
+                                        hotkeys.set_bindings(bindings);
+                                        change_found = true;
+                                        Ok(())
+                                    }
+                                    Err(error) => Err(error),
+                                });
                             }
                             DaemonCommand::HandleMacOSAggregates(value) => {
                                 settings.set_macos_handle_aggregates(value).await;
@@ -696,6 +726,7 @@ async fn get_daemon_status(
             logs_directory: settings.get_log_directory().await,
         },
         files,
+        hotkeys: hotkeys::status(&settings.get_hotkeys().await),
         ..Default::default()
     };
 

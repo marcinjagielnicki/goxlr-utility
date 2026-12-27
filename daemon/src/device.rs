@@ -32,6 +32,7 @@ use goxlr_usb::routing::{InputDevice, OutputDevice};
 
 use crate::SettingsHandle;
 use crate::audio::{AudioFile, AudioHandler};
+use crate::buttons::ButtonSources;
 use crate::events::EventTriggers;
 use crate::events::EventTriggers::TTSMessage;
 use crate::files::find_file_in_path;
@@ -46,7 +47,7 @@ use crate::profile::{
 pub struct Device<'a> {
     goxlr: Box<dyn FullGoXLRDevice>,
     hardware: HardwareStatus,
-    last_buttons: EnumSet<Buttons>,
+    buttons: ButtonSources,
     button_states: EnumMap<Buttons, ButtonState>,
     encoder_states: EnumMap<EncoderName, i8>,
     fader_last_seen: EnumMap<FaderName, u8>,
@@ -217,7 +218,7 @@ impl<'a> Device<'a> {
             hardware,
             hold_time: Duration::from_millis(hold_time.into()),
             vc_mute_also_mute_cm,
-            last_buttons: EnumSet::empty(),
+            buttons: ButtonSources::default(),
             button_states: EnumMap::default(),
             encoder_states: EnumMap::default(),
             fader_last_seen: EnumMap::default(),
@@ -501,7 +502,7 @@ impl<'a> Device<'a> {
         }
 
         // Find any buttons that have been held, and action if needed.
-        for button in self.last_buttons {
+        for button in self.buttons.held() {
             if !self.button_states[button].hold_handled
                 && let Some(time) = self.button_states[button].press_time
                 && time.elapsed() > self.hold_time
@@ -526,7 +527,23 @@ impl<'a> Device<'a> {
             changed = result;
         }
 
-        let pressed_buttons = state.pressed.difference(self.last_buttons);
+        self.buttons.set_hardware(state.pressed);
+        if self.process_buttons().await {
+            changed = true;
+        }
+        Ok(changed)
+    }
+
+    /// Updates the buttons being held by hotkeys, these act the same as the physical buttons.
+    pub async fn set_hotkey_buttons(&mut self, buttons: EnumSet<Buttons>) -> bool {
+        self.buttons.set_hotkeys(buttons);
+        self.process_buttons().await
+    }
+
+    async fn process_buttons(&mut self) -> bool {
+        let mut changed = false;
+        let (pressed_buttons, released_buttons) = self.buttons.take_changes();
+
         for button in pressed_buttons {
             // This is a new press, store it in the states..
             self.button_states[button] = ButtonState {
@@ -541,7 +558,6 @@ impl<'a> Device<'a> {
             changed = true;
         }
 
-        let released_buttons = self.last_buttons.difference(state.pressed);
         for button in released_buttons {
             let button_state = self.button_states[button];
 
@@ -558,8 +574,7 @@ impl<'a> Device<'a> {
             changed = true;
         }
 
-        self.last_buttons = state.pressed;
-        Ok(changed)
+        changed
     }
 
     async fn on_button_down(&mut self, button: Buttons) -> Result<()> {

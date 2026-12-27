@@ -1,4 +1,4 @@
-use crate::{ColourWay, FirmwareSource, GoXLRCommand, LogLevel, UpdateState};
+use crate::{ColourWay, FirmwareSource, GoXLRCommand, HotkeyStatus, LogLevel, UpdateState};
 use enum_map::EnumMap;
 use goxlr_types::MuteState::Unmuted;
 use goxlr_types::{
@@ -22,6 +22,8 @@ pub struct DaemonStatus {
     pub mixers: HashMap<String, MixerStatus>,
     pub paths: Paths,
     pub files: Files,
+    #[serde(default)]
+    pub hotkeys: HotkeyStatus,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

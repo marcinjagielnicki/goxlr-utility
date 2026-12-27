@@ -1,6 +1,7 @@
 // This file primarily handles 'global' events which may occur inside the daemon from a potential
 // variety of sources, which affect other parts of the daemon.
 
+use crate::hotkeys::HotkeyHandle;
 use crate::primary_worker::DeviceStateChange;
 use crate::{SettingsHandle, Shutdown};
 use goxlr_ipc::{HttpSettings, PathTypes};
@@ -41,6 +42,9 @@ pub struct DaemonState {
 
     // Settings Handle..
     pub settings_handle: SettingsHandle,
+
+    // Global Hotkeys
+    pub hotkeys: HotkeyHandle,
 }
 
 pub async fn spawn_event_handler(
@@ -88,6 +92,7 @@ pub async fn spawn_event_handler(
                     // things like inhibitors, so we need to pass on a sender so they can be
                     // notified when actions have been completed.
                     EventTriggers::Sleep(sender) => {
+                        state.hotkeys.release_all();
                         let _ = device_state_tx.send(DeviceStateChange::Sleep(sender)).await;
                     }
                     EventTriggers::Wake(sender) => {
@@ -95,6 +100,9 @@ pub async fn spawn_event_handler(
                     }
                     EventTriggers::Lock => {
                         debug!("Received Screen Lock Event..");
+
+                        // We don't receive input while locked, so would miss a key release
+                        state.hotkeys.release_all();
                     }
                     EventTriggers::Unlock => {
                         debug!("Received Screen Unlock Event");

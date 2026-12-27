@@ -30,6 +30,7 @@ use goxlr_ipc::{FirmwareSource, HttpSettings, LogLevel};
 use crate::cli::{Cli, LevelFilter};
 use crate::events::{DaemonState, EventTriggers, spawn_event_handler};
 use crate::files::{FileManager, spawn_file_notification_service};
+use crate::hotkeys::HotkeyHandle;
 use crate::platform::perform_preflight;
 use crate::platform::spawn_runtime;
 use crate::primary_worker::spawn_usb_handler;
@@ -40,11 +41,13 @@ use crate::shutdown::Shutdown;
 use crate::tts::spawn_tts_service;
 
 mod audio;
+mod buttons;
 mod cli;
 mod device;
 mod events;
 mod files;
 mod firmware;
+mod hotkeys;
 mod mic_profile;
 mod platform;
 mod primary_worker;
@@ -283,6 +286,9 @@ async fn run_utility() -> Result<()> {
     // Create the USB Event Channel..
     let (usb_tx, usb_rx) = mpsc::channel(32);
 
+    // Create the Hotkey Handler..
+    let (hotkeys, hotkey_rx) = HotkeyHandle::new(settings.get_hotkeys().await);
+
     // Create the TTS Event Channel..
     let (tts_sender, tts_rx) = mpsc::channel(32);
 
@@ -334,6 +340,8 @@ async fn run_utility() -> Result<()> {
         settings.clone(),
         http_settings.clone(),
         file_manager,
+        hotkeys.clone(),
+        hotkey_rx,
     ));
 
     // Wait until the handler is setup
@@ -361,6 +369,7 @@ async fn run_utility() -> Result<()> {
             broadcast_tx.clone(),
             http_settings.clone(),
             file_paths.clone(),
+            hotkeys.clone(),
         ));
         http_server = httpd_rx.await?;
         if let Err(e) = http_server {
@@ -391,7 +400,11 @@ async fn run_utility() -> Result<()> {
 
         settings_handle: settings.clone(),
         http_settings: http_settings.clone(),
+        hotkeys: hotkeys.clone(),
     };
+
+    // Start listening for Hotkeys..
+    hotkeys.spawn_listener();
 
     // Spawn the general event handler..
     let event_handle = tokio::spawn(spawn_event_handler(

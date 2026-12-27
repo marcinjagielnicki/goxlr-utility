@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::{Component, PathBuf};
 use std::{env, fs};
 use tokio::sync::broadcast::Sender as BroadcastSender;
@@ -27,6 +28,7 @@ use tokio::sync::{RwLock, oneshot};
 
 use crate::PatchEvent;
 use crate::files::{FilePaths, find_file_in_path};
+use crate::hotkeys::{HotkeyHandle, label};
 use goxlr_ipc::{
     DaemonRequest, DaemonResponse, DaemonStatus, HttpSettings, Scribble, WebsocketRequest,
     WebsocketResponse,
@@ -38,6 +40,9 @@ use crate::primary_worker::{DeviceCommand, DeviceSender};
 use crate::servers::server_packet::handle_packet;
 
 const WEB_CONTENT: Dir = include_dir!("./daemon/web-content/");
+
+// This lives outside of web-content, as that's replaced by each build of the UI
+const HOTKEYS_PAGE: &str = include_str!("../../resources/hotkeys.html");
 
 struct AppData {
     usb_tx: DeviceSender,
@@ -59,6 +64,7 @@ pub async fn spawn_http_server(
     broadcast_tx: tokio::sync::broadcast::Sender<PatchEvent>,
     settings: HttpSettings,
     file_paths: FilePaths,
+    hotkeys: HotkeyHandle,
 ) {
     // Create the AppData ONCE, outside the closure
     let app_data = Data::new(RwLock::new(AppData {
@@ -80,6 +86,7 @@ pub async fn spawn_http_server(
         App::new()
             .wrap(Condition::new(settings.cors_enabled, cors))
             .app_data(app_data.clone())
+            .app_data(Data::new(hotkeys.clone()))
             .service(websocket)
             .service(execute_command)
             .service(get_devices)
@@ -87,6 +94,8 @@ pub async fn spawn_http_server(
             .service(get_scribble)
             .service(get_path)
             .service(upload_firmware)
+            .service(hotkeys_page)
+            .service(capture_hotkey)
             .default_service(web::to(default))
     })
     .bind((settings.bind_address.clone(), settings.port));
@@ -524,6 +533,47 @@ async fn upload_firmware(
     }
 }
 
+#[get("/hotkeys")]
+async fn hotkeys_page() -> HttpResponse {
+    HttpResponse::Ok()
+        .content_type(ContentType::html())
+        .body(HOTKEYS_PAGE)
+}
+
+/// Waits for the user to press a hotkey, and returns it. This doesn't assign it to anything.
+#[post("/api/hotkeys/capture")]
+async fn capture_hotkey(req: HttpRequest, hotkeys: Data<HotkeyHandle>) -> HttpResponse {
+    let header = |name| req.headers().get(name).and_then(|v| v.to_str().ok());
+    let peer = req.peer_addr().map(|addr| addr.ip());
+    if !is_local_request(peer, header("host"), header("origin")) {
+        return HttpResponse::Forbidden().json(serde_json::json!({
+            "error": "Skrót można ustawić tylko na komputerze, do którego podłączony jest GoXLR"
+        }));
+    }
+
+    // As with commands, errors are sent as OK and handled by the page.
+    HttpResponse::Ok().json(match hotkeys.capture().await {
+        Ok(hotkey) => serde_json::json!({
+            "hotkey": hotkey,
+            "label": hotkey.as_ref().map(label),
+        }),
+        Err(error) => serde_json::json!({ "error": error.to_string() }),
+    })
+}
+
+/// Capturing reveals a key press, so it's restricted to our own page on this computer. The Host
+/// and Origin checks prevent other websites open in the user's browser from calling it.
+fn is_local_request(peer: Option<IpAddr>, host: Option<&str>, origin: Option<&str>) -> bool {
+    let Some(host) = host else {
+        return false;
+    };
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+
+    peer.is_some_and(|ip| ip.to_canonical().is_loopback())
+        && matches!(name, "localhost" | "127.0.0.1" | "[::1]")
+        && origin.is_none_or(|origin| origin.strip_prefix("http://") == Some(host))
+}
+
 async fn default(req: HttpRequest) -> HttpResponse {
     let path = if req.path() == "/" || req.path() == "" {
         "/index.html"
@@ -550,5 +600,34 @@ async fn get_status(app_data: Data<RwLock<AppData>>) -> Result<DaemonStatus> {
     match result {
         DaemonResponse::Status(status) => Ok(status),
         _ => Err(anyhow!("Unexpected Daemon Status Result: {:?}", result)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_is_restricted_to_our_own_page() {
+        let allowed = |peer: &str, host, origin| {
+            is_local_request(Some(peer.parse().unwrap()), Some(host), origin)
+        };
+        let host = "localhost:14564";
+
+        assert!(allowed("127.0.0.1", host, Some("http://localhost:14564")));
+        assert!(allowed("::1", host, None));
+        assert!(allowed("::ffff:127.0.0.1", "127.0.0.1:14564", None));
+
+        // Another computer, another website, and DNS rebinding
+        assert!(!allowed("192.168.1.5", host, None));
+        assert!(!allowed("127.0.0.1", host, Some("https://example.com")));
+        assert!(!allowed("127.0.0.1", host, Some("null")));
+        assert!(!allowed(
+            "127.0.0.1",
+            "example.com:14564",
+            Some("http://example.com:14564")
+        ));
+        assert!(!is_local_request(None, Some(host), None));
+        assert!(!is_local_request(Some([127, 0, 0, 1].into()), None, None));
     }
 }

@@ -1,8 +1,9 @@
+use crate::hotkeys::{Bindings, validate};
 use crate::mic_profile::DEFAULT_MIC_PROFILE_NAME;
 use crate::profile::DEFAULT_PROFILE_NAME;
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
-use goxlr_ipc::{FirmwareSource, GoXLRCommand, LogLevel};
+use goxlr_ipc::{FirmwareSource, GoXLRCommand, Hotkey, HotkeyAction, LogLevel};
 use goxlr_types::VodMode;
 use goxlr_types::VodMode::Routable;
 use log::{debug, error, info, warn};
@@ -75,6 +76,7 @@ impl SettingsHandle {
                 firmware_source: None,
                 devices: Some(Default::default()),
                 sample_gain: Some(Default::default()),
+                hotkeys: None,
             }
         });
 
@@ -327,6 +329,28 @@ impl SettingsHandle {
     pub async fn set_open_ui_on_launch(&self, enable: bool) {
         let mut settings = self.settings.write().await;
         settings.open_ui_on_launch = Some(enable);
+    }
+
+    pub async fn get_hotkeys(&self) -> Bindings {
+        let settings = self.settings.read().await;
+        settings.hotkeys.clone().unwrap_or_default()
+    }
+
+    /// Assigns (or removes) a hotkey, and returns the updated bindings
+    pub async fn set_hotkey(
+        &self,
+        action: HotkeyAction,
+        hotkey: Option<Hotkey>,
+    ) -> Result<Bindings> {
+        let mut settings = self.settings.write().await;
+        let bindings = settings.hotkeys.get_or_insert_default();
+        if let Some(hotkey) = hotkey {
+            validate(bindings, action, &hotkey)?;
+            bindings.insert(action, hotkey);
+        } else {
+            bindings.remove(&action);
+        }
+        Ok(bindings.clone())
     }
 
     pub async fn get_activate(&self) -> Option<String> {
@@ -720,6 +744,7 @@ pub struct Settings {
     firmware_source: Option<FirmwareSource>,
     devices: Option<HashMap<String, DeviceSettings>>,
     sample_gain: Option<HashMap<String, u8>>,
+    hotkeys: Option<Bindings>,
 }
 
 impl Settings {
@@ -845,5 +870,31 @@ impl Default for DeviceSettings {
             sleep_commands: vec![],
             wake_commands: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_without_hotkeys_still_load() {
+        let settings: Settings = serde_json::from_str(r#"{"show_tray_icon": true}"#).unwrap();
+        assert!(settings.hotkeys.is_none());
+    }
+
+    #[test]
+    fn hotkeys_survive_a_round_trip() {
+        let hotkey = Hotkey {
+            key: 0x05,
+            shift: true,
+            ..Default::default()
+        };
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        settings.hotkeys = Some(Bindings::from([(HotkeyAction::Cough, hotkey)]));
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.hotkeys, settings.hotkeys);
     }
 }

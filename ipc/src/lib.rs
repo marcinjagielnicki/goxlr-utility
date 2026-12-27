@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub mod client;
 pub mod clients;
 mod device;
+mod hotkeys;
 
 pub use device::*;
 use goxlr_types::{
@@ -18,6 +19,7 @@ use goxlr_types::{
     SamplePlayOrder, SamplePlaybackMode, SamplerColourTargets, SimpleColourTargets, VersionNumber,
     VodMode, WaterfallDirection,
 };
+pub use hotkeys::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum DaemonRequest {
@@ -132,6 +134,9 @@ pub enum DaemonCommand {
     ApplySampleChange,
 
     HandleMacOSAggregates(bool),
+
+    /// Assigns a global hotkey to an action, or removes it if None
+    SetHotkey(HotkeyAction, Option<Hotkey>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

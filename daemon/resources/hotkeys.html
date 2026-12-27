@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skróty GoXLR</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 20px; background: #1e2624; color: #fff;
+    font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 26px; font-weight: 600; }
+  p { margin: 0 0 20px; color: #a5b1ae; }
+  a { color: #59b1b6; }
+  .row {
+    display: grid; grid-template-columns: 1fr auto auto; gap: 8px 10px;
+    align-items: center; padding: 14px 0; border-top: 1px solid #3b4543;
+  }
+  .hotkey { color: #a5b1ae; }
+  .hotkey.set { color: #59b1b6; font-weight: 600; }
+  .hotkey.waiting { color: #ffd27a; }
+  .name { display: block; }
+  button {
+    padding: 7px 14px; border: 1px solid #59b1b6; border-radius: 4px;
+    background: transparent; color: #fff; font: inherit; cursor: pointer;
+  }
+  button:hover:enabled { background: #2d5b5e; }
+  button:disabled { opacity: .4; cursor: default; }
+  :focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
+  fieldset { grid-column: 1 / -1; margin: 0; padding: 0; border: 0; }
+  fieldset label { display: inline-block; margin-right: 18px; }
+  legend { float: left; margin-right: 14px; padding: 0; color: #a5b1ae; }
+  #message { min-height: 24px; margin: 0 0 12px; color: #ff9c8f; }
+  [hidden] { display: none; }
+  @media (max-width: 460px) { .row { grid-template-columns: auto auto 1fr; } .row > div { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Skróty GoXLR</h1>
+  <p>Skrót działa jak przycisk na GoXLR, także gdy używasz innego programu. Naciśnięcie dociera
+    też do tego programu, więc wybierz klawisz, którego w nim nie używasz.</p>
+  <div id="message" role="status" aria-live="polite"></div>
+  <div id="rows"></div>
+  <p style="margin-top: 20px"><a href="/">Główne ustawienia GoXLR</a></p>
+</main>
+<script>
+"use strict";
+const ACTIONS = [
+  ["Cough", "Cough (mikrofon)"],
+  ["FaderA", "Mute fadera A"],
+  ["FaderB", "Mute fadera B"],
+  ["FaderC", "Mute fadera C"],
+  ["FaderD", "Mute fadera D"],
+];
+const message = document.getElementById("message");
+const rows = {};
+let status = null;
+let capturing = null;
+
+function element(tag, properties = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), properties);
+  node.append(...children);
+  return node;
+}
+
+function buildRow([action, name]) {
+  const hotkey = element("span", { className: "hotkey" });
+  const change = element("button", { type: "button", textContent: "Zmień" });
+  const remove = element("button", { type: "button", textContent: "Usuń" });
+  change.setAttribute("aria-label", `Zmień skrót: ${name}`);
+  remove.setAttribute("aria-label", `Usuń skrót: ${name}`);
+  change.onclick = () => capture(action);
+  remove.onclick = () => run(() => setHotkey(action, null));
+
+  const row = element("div", { className: "row" },
+    element("div", {}, element("span", { className: "name", textContent: name }), hotkey),
+    change, remove);
+  rows[action] = { hotkey, change, remove };
+
+  if (action === "Cough") {
+    const hold = element("input", { type: "radio", name: "mode" });
+    const toggle = element("input", { type: "radio", name: "mode" });
+    hold.onchange = () => run(() => setCoughHold(true));
+    toggle.onchange = () => run(() => setCoughHold(false));
+    const mode = element("fieldset", {}, element("legend", { textContent: "Tryb:" }),
+      element("label", {}, hold, " Trzymanie"),
+      element("label", {}, toggle, " Przełączanie"));
+    row.append(mode);
+    Object.assign(rows.Cough, { hold, toggle, mode });
+  }
+  document.getElementById("rows").append(row);
+}
+
+function render() {
+  if (!status) return;
+  const { supported, bindings } = status.hotkeys;
+  for (const [action] of ACTIONS) {
+    const row = rows[action];
+    const binding = bindings[action];
+    const waiting = capturing === action;
+    row.hotkey.textContent = waiting
+      ? "Naciśnij klawisz lub przycisk myszy (Esc anuluje)"
+      : binding ? binding.label : "brak";
+    row.hotkey.className = `hotkey ${waiting ? "waiting" : binding ? "set" : ""}`;
+    row.change.disabled = !supported || capturing !== null;
+    row.remove.disabled = !binding || capturing !== null;
+  }
+
+  const mixers = Object.values(status.mixers);
+  rows.Cough.mode.hidden = mixers.length === 0;
+  if (mixers.length) {
+    const toggles = mixers.map((mixer) => mixer.cough_button.is_toggle);
+    rows.Cough.hold.checked = toggles.every((value) => !value);
+    rows.Cough.toggle.checked = toggles.every((value) => value);
+  }
+}
+
+async function post(url, body) {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return response.json();
+}
+
+async function command(body) {
+  const result = await post("/api/command", body);
+  if (result.Error) throw new Error(result.Error);
+}
+
+const setHotkey = (action, hotkey) => command({ Daemon: { SetHotkey: [action, hotkey] } });
+
+async function setCoughHold(hold) {
+  for (const serial of Object.keys(status.mixers)) {
+    await command({ Command: [serial, { SetCoughIsHold: hold }] });
+  }
+}
+
+async function refresh() {
+  status = await (await fetch("/api/get-devices")).json();
+  render();
+}
+
+function showError(error) {
+  message.textContent = error instanceof TypeError
+    ? "Brak połączenia z GoXLR Utility. Sprawdź, czy program działa."
+    : error.message;
+}
+
+async function run(task) {
+  message.textContent = "";
+  try {
+    await task();
+  } catch (error) {
+    showError(error);
+  }
+  await refresh().catch(showError);
+}
+
+async function capture(action) {
+  capturing = action;
+  render();
+  await run(async () => {
+    try {
+      const result = await post("/api/hotkeys/capture", {});
+      if (result.error) throw new Error(result.error);
+      if (result.hotkey) await setHotkey(action, result.hotkey);
+    } finally {
+      // Let the key's own events reach the page (and be blocked) before accepting input again
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      capturing = null;
+    }
+  });
+  rows[action].change.focus();
+}
+
+// While capturing, stop the browser reacting to the hotkey (going back, scrolling, F5..)
+for (const type of ["keydown", "keyup", "mousedown", "mouseup", "click", "auxclick", "contextmenu"]) {
+  window.addEventListener(type, (event) => {
+    if (capturing !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, { capture: true });
+}
+
+async function poll() {
+  if (capturing === null) {
+    try {
+      const failed = status === null;
+      await refresh();
+      if (failed) {
+        message.textContent = status.hotkeys.supported
+          ? "" : "Skróty działają tylko na Windows. W tym systemie nie można ich ustawić.";
+      }
+    } catch (error) {
+      status = null;
+      showError(error);
+    }
+  }
+  setTimeout(poll, 2000);
+}
+
+ACTIONS.forEach(buildRow);
+poll();
+</script>
+</body>
+</html>
