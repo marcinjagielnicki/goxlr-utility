@@ -74,7 +74,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Newer versions of cargo changed the layout of the build directory, which breaks tolk-sys
+      - uses: dtolnay/rust-toolchain@1.90.0
         with:
           components: clippy
 
