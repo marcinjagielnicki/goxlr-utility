@@ -77,7 +77,7 @@ jobs:
       # Newer versions of cargo changed the layout of the build directory, which breaks tolk-sys
       - uses: dtolnay/rust-toolchain@1.90.0
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Preparing Cache..
         uses: actions/cache@v4
