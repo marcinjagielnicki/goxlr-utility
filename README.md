@@ -77,6 +77,14 @@ If you're setting up from scratch, the best place to start is configuring your m
 and hit `Mic Setup` to configure your microphone type and gain. It may be easier to configure if you first set your
 Gate Amount to 0, then reconfigure it once your mic is working. Once done, go explore the UI!
 
+## Hotkeys (Windows)
+
+This fork adds global keyboard and mouse hotkeys for the Cough button and the fader mute buttons. A hotkey behaves
+exactly like the button on the GoXLR, so with the Cough button in 'Hold' mode the mic is muted for as long as the key is
+held. With the Utility running, configure them at http://localhost:14564/hotkeys
+
+Windows hides key presses made in a window running as administrator, unless the Utility is also run as administrator.
+
 ## The UI
 
 The Utility's UI is web based and served directly from the utility to your web browser of choice (if configured, it
