@@ -32,6 +32,7 @@
   :focus-visible { outline: 2px solid #ffd27a; outline-offset: 2px; }
   fieldset { grid-column: 1 / -1; margin: 0; padding: 0; border: 0; }
   fieldset label { display: inline-block; margin-right: 18px; }
+  small { display: block; clear: both; color: #a5b1ae; }
   legend { float: left; margin-right: 14px; padding: 0; color: #a5b1ae; }
   #message { min-height: 24px; margin: 0 0 12px; color: #ff9c8f; }
   [hidden] { display: none; }
@@ -91,7 +92,8 @@ function buildRow([action, name]) {
     toggle.onchange = () => run(() => setCoughHold(false));
     const mode = element("fieldset", {}, element("legend", { textContent: "Tryb:" }),
       element("label", {}, hold, " Trzymanie"),
-      element("label", {}, toggle, " Przełączanie"));
+      element("label", {}, toggle, " Przełączanie"),
+      element("small", { textContent: "Zapisuje się w aktualnym profilu GoXLR." }));
     row.append(mode);
     Object.assign(rows.Cough, { hold, toggle, mode });
   }
@@ -140,7 +142,7 @@ const setHotkey = (action, hotkey) => command({ Daemon: { SetHotkey: [action, ho
 
 async function setCoughHold(hold) {
   for (const serial of Object.keys(status.mixers)) {
-    await command({ Command: [serial, { SetCoughIsHold: hold }] });
+    await command({ Command: [serial, { SaveCoughIsHold: hold }] });
   }
 }
 

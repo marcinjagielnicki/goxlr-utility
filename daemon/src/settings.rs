@@ -897,4 +897,30 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.hotkeys, settings.hotkeys);
     }
+
+    #[tokio::test]
+    async fn hotkeys_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("goxlr-settings-test-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let hotkey = Hotkey {
+            key: 0x05,
+            ..Default::default()
+        };
+
+        let settings = SettingsHandle::load(path.clone()).await.unwrap();
+        let set = settings.set_hotkey(HotkeyAction::Cough, Some(hotkey)).await;
+        settings.save().await;
+
+        // Loading rewrites the file, so check it survives more than one
+        SettingsHandle::load(path.clone()).await.unwrap();
+        let loaded = SettingsHandle::load(path)
+            .await
+            .unwrap()
+            .get_hotkeys()
+            .await;
+        let _ = fs::remove_dir_all(dir);
+
+        assert_eq!(loaded, set.unwrap());
+        assert_eq!(loaded.get(&HotkeyAction::Cough), Some(&hotkey));
+    }
 }

@@ -158,6 +158,9 @@ pub enum GoXLRCommand {
     SetCoughMuteFunction(MuteFunction),
     SetCoughIsHold(bool),
 
+    /// As SetCoughIsHold, but also saves this (and only this) change to the current profile
+    SaveCoughIsHold(bool),
+
     // Bleep Button
     SetSwearButtonVolume(i8),
 

@@ -107,6 +107,14 @@ impl ProfileAdapter {
         Ok(())
     }
 
+    /// Updates the Cough button's mode in a saved profile. This works on the file rather than an
+    /// active profile, so it doesn't also save changes the user hasn't chosen to keep.
+    pub fn save_cough_is_held(name: &str, directory: &Path, is_hold: bool) -> Result<()> {
+        let mut saved = ProfileAdapter::from_named(name.to_string(), directory)?;
+        saved.set_chat_mute_button_is_held(is_hold);
+        saved.save(directory, true)
+    }
+
     pub fn write_preset(&mut self, name: String, directory: &Path) -> Result<()> {
         let path = directory.join(format!("{name}.preset"));
         self.profile.save_preset(path)?;
@@ -3350,4 +3358,36 @@ pub fn usb_to_standard_button(source: Buttons) -> Button {
 
 pub fn version_newer_or_equal_to(version: &VersionNumber, comparison: VersionNumber) -> bool {
     version >= &comparison
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saving_cough_mode_leaves_other_changes_unsaved() {
+        let dir = std::env::temp_dir().join(format!("goxlr-profile-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = || ProfileAdapter::from_named("Default".to_string(), &dir).unwrap();
+
+        let mut active = ProfileAdapter::default();
+        active.set_chat_mute_button_is_held(false);
+        active.set_chat_mute_button_behaviour(BasicMuteFunction::All);
+        active.save(&dir, true).unwrap();
+        assert!(load().is_mute_chat_button_toggle());
+
+        // An unsaved change in the running daemon
+        active.set_chat_mute_button_behaviour(BasicMuteFunction::ToStream);
+
+        for is_hold in [true, false] {
+            ProfileAdapter::save_cough_is_held(active.name(), &dir, is_hold).unwrap();
+            let saved = load();
+            assert_eq!(saved.is_mute_chat_button_toggle(), !is_hold);
+            assert_eq!(
+                saved.get_chat_mute_button_behaviour(),
+                BasicMuteFunction::All
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -57,7 +57,7 @@ Skutki:
 
 - "Zmień" uruchamia przechwytywanie po stronie daemona: "Naciśnij klawisz lub przycisk myszy". Esc anuluje, limit 10 s.
 - Sam lewy lub prawy przycisk myszy jest odrzucany.
-- Tryb Cough używa istniejącego `SetCoughIsHold` i jest częścią profilu, tak jak w głównym UI.
+- Tryb Cough jest częścią profilu. Strona używa `SaveCoughIsHold`, które od razu zapisuje w pliku profilu tylko ten wybór, bez innych niezapisanych zmian.
 - Na macOS i Linuksie strona informuje, że skróty nie są obsługiwane.
 
 ### Prywatność

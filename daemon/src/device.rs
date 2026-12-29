@@ -415,6 +415,7 @@ impl<'a> Device<'a> {
                 | GoXLRCommand::LoadProfile(_, true)
                 | GoXLRCommand::SaveProfile()
                 | GoXLRCommand::SaveProfileAs(_)
+                | GoXLRCommand::SaveCoughIsHold(_)
                 // Mic Profile Related Commands
                 | GoXLRCommand::NewMicProfile(_)
                 | GoXLRCommand::LoadMicProfile(_, true)
@@ -1957,6 +1958,13 @@ impl<'a> Device<'a> {
             GoXLRCommand::SetCoughIsHold(is_hold) => {
                 self.unmute_chat_if_muted().await?;
                 self.profile.set_chat_mute_button_is_held(is_hold);
+            }
+            GoXLRCommand::SaveCoughIsHold(is_hold) => {
+                self.unmute_chat_if_muted().await?;
+                self.profile.set_chat_mute_button_is_held(is_hold);
+
+                let directory = self.settings.get_profile_directory().await;
+                ProfileAdapter::save_cough_is_held(self.profile.name(), &directory, is_hold)?;
             }
             GoXLRCommand::SetSwearButtonVolume(volume) => {
                 self.mic_profile.set_bleep_level(volume)?;
